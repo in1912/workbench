@@ -8,6 +8,12 @@ ssl/
 
 # ========== 前端：依赖与构建产物 ==========
 node_modules/
+# vendored 垫片例外：server/vendor/node_modules/global/（window.js）是 mux-mp4.min.js
+# 里 require("global/window") 的运行时依赖（数字人短视频服务端转封装，容器无 npm 环境），
+# 必须随 git 走；与 upgradeRoutes.js 的 VENDOR_NM 打包放行是同一条口径。
+# git 语义：父目录被排除时子文件无法单独重包含，故先解排除目录本身再放行其内容。
+!server/vendor/node_modules/
+!server/vendor/node_modules/**
 dist/
 # JARVIS 单模块应用的另一棵构建树（与 dist/ 一样不入库）
 dist-sh/

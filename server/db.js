@@ -896,6 +896,49 @@ CREATE TABLE IF NOT EXISTS dh_history (
   ts TEXT NOT NULL DEFAULT (datetime('now','localtime'))
 );
 
+-- ============ 数字人·短视频（v1.20.0，「数字人 → 短视频」tab，Vivix A1 首帧图+台词→MP4） ============
+-- 首帧图库（租户级）：与 dh_images（实时会话参考图）刻意分开——短视频上传不该混进建会话的
+-- source_images（Vivix 每角色只取前 5 张），也不该占 8 张参考图上限。存取同 dh_images 口径：
+-- 磁盘优先（storagePaths 的 dh-video-images 子目录），无上传根目录回退 base64 入库（>4MB 拒收）。
+CREATE TABLE IF NOT EXISTS dh_video_images (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  orig_name TEXT NOT NULL DEFAULT '',
+  mime TEXT NOT NULL DEFAULT 'image/png',
+  size INTEGER NOT NULL DEFAULT 0,
+  storage_path TEXT NOT NULL DEFAULT '',
+  data TEXT NOT NULL DEFAULT '',
+  width INTEGER NOT NULL DEFAULT 0,        -- 上传时嗅探像素宽高：竖图出 9:16 / 横图出 16:9
+  height INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
+);
+-- 生成任务 + 历史视频：status=running|succeeded|failed；stage/percent 供前端进度条轮询展示
+-- （任务在进程内异步跑；服务重启后超 20 分钟没更新的 running 行由列表查询判失败收尸）。
+-- voice_mode=builtin（Vivix 服务端 TTS + 内置音色）| moss（MOSS-TTS-Nano 本地合成 wav → 音频驱动，
+-- 音色随意换且效果稳定）。Vivix 的 api_base/api_key 复用所选 dh_personas 行，本表不存密钥。
+CREATE TABLE IF NOT EXISTS dh_videos (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  persona_id INTEGER NOT NULL,             -- 取 api_base/api_key 的数字人角色
+  image_id INTEGER NOT NULL,
+  dialogue TEXT NOT NULL DEFAULT '',
+  prompt TEXT NOT NULL DEFAULT '',
+  resolution TEXT NOT NULL DEFAULT '720p',
+  ratio TEXT NOT NULL DEFAULT '9:16',
+  voice_mode TEXT NOT NULL DEFAULT 'builtin',
+  voice_id TEXT NOT NULL DEFAULT '',       -- builtin：Vivix 内置音色 id
+  moss_voice_id INTEGER NOT NULL DEFAULT 0,-- moss：tts_voices.id
+  status TEXT NOT NULL DEFAULT 'running',
+  stage TEXT NOT NULL DEFAULT '',
+  percent INTEGER NOT NULL DEFAULT 0,
+  error TEXT NOT NULL DEFAULT '',
+  api_video_id TEXT NOT NULL DEFAULT '',   -- Vivix video_id（对账/排查）
+  playback_url TEXT NOT NULL DEFAULT '',   -- Vivix HLS 原始流留档（成片已转存 mp4）
+  file_path TEXT NOT NULL DEFAULT '',
+  file_size INTEGER NOT NULL DEFAULT 0,
+  duration_s REAL NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),
+  updated_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
+);
+
 -- AI 数据脱敏（v1.13.0）：规则配置单行表 + 每轮调用留一份对照历史（均属租户库）。
 -- 配置面向全部接入页面（IM复盘 / 笔记AI 共用一套），各页面只用「本次是否脱敏」的开关决定用不用。
 CREATE TABLE IF NOT EXISTS desensitize_config (

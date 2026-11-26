@@ -113,6 +113,24 @@
         <div v-if="vcRoot.ok === false" class="muted" style="font-size:12px; margin-top:8px; color:var(--red)">当前路径在服务器上不可访问，请核对后再保存</div>
       </div>
 
+      <!-- 短视频依赖（v1.21.0）：生产容器没 ffmpeg，一键拉静态单文件到 data 卷 -->
+      <div class="card" v-if="isAdmin">
+        <h3>短视频依赖（ffmpeg）</h3>
+        <div class="muted" style="font-size:12px; margin-bottom:8px">
+          「数字人 → 短视频」生成 MP4 要用 ffmpeg 封装。服务器没装时点下面按钮，从 GitHub（经镜像加速）拉静态单文件到
+          data 卷（约 75MB，视网络 1~5 分钟，容器重建不丢）。当前：
+          <b v-if="vd.ffmpeg && vd.ffmpeg.available">已就绪 · {{ vd.ffmpeg.source === 'pulled' ? '已拉取' : '系统自带' }}{{ vd.ffmpeg.version ? ' · v' + vd.ffmpeg.version : '' }}<template v-if="vd.muxjs"> · mux.js 兜底可用</template></b>
+          <b v-else>未就绪{{ vd.muxjs ? '（mux.js 兜底可用，建议仍拉取 ffmpeg 保标准 MP4）' : '' }}</b>
+        </div>
+        <div v-if="vd.fetching" class="muted" style="font-size:12px; margin-bottom:8px">拉取中 {{ vd.progress || 0 }}% —— {{ vd.log && vd.log.length ? vd.log[vd.log.length - 1] : '' }}</div>
+        <div v-if="vd.error" class="muted" style="font-size:12px; margin-bottom:8px; color:var(--red)">上次拉取失败：{{ vd.error }}</div>
+        <div class="row">
+          <button class="primary" :disabled="vd.fetching" @click="fetchVDeps">
+            {{ vd.fetching ? '拉取中…' : (vd.ffmpeg && vd.ffmpeg.available && vd.ffmpeg.source === 'pulled' ? '重新拉取' : '拉取 ffmpeg') }}
+          </button>
+        </div>
+      </div>
+
       <!-- 音乐设置（v1.17.0 起整体搬家）：三张卡（音乐路径/音乐海报/歌词API）已搬进「人工智能 → 音乐」页右上角「设置」，
            那里还新增了封面刮削与悬浮歌词——这里只留指路，避免两处入口改不同步 -->
       <div class="card" v-if="isAdmin">
@@ -483,7 +501,7 @@
 </template>
 
 <script setup>
-import { ref, computed, onMounted } from 'vue';
+import { ref, computed, onMounted, onBeforeUnmount } from 'vue';
 import { api } from '../api';
 import Upgrade from './Upgrade.vue';
 import FnosPanel from '../components/FnosPanel.vue';
@@ -599,6 +617,7 @@ onMounted(async () => {
     if (m.theme) theme.value = m.theme; // 服务端保存的主题为准
   } catch {}
   if (me.value.role === 'admin') loadDashModules(); // 全局看板模块卡（依赖上面的角色）
+  if (me.value.role === 'admin') loadVDeps();       // 短视频依赖状态（v1.21.0，管理员卡）
   try { const b = await api.get('/auth/dingtalk-bind-status'); ddBound.value = { bound: !!b.bound, userid: b.userid || '' }; } catch {}
   // 两个聚合接口单独兜住（v1.9.2）：任一失败抛到 onMounted 外会把整页内容卸掉——
   // 「设置闪一下就没了」的元凶。失败时用空对象继续，页面照常渲染。
@@ -957,6 +976,25 @@ async function testDingImage() {
   try { await api.post('/dingtalk/test-image'); flash('测试图片已通过「工作通知」推送，去钉钉查看（收到蓝色小图说明图片通道正常）'); }
   catch (e) { flash('图片推送失败：' + e.message, 'err'); }
 }
+
+// ---------- 短视频依赖（ffmpeg）状态与一键拉取（v1.21.0）----------
+// 拉取在服务端后台跑（约 75MB），这里只发起 + 2s 轮询状态直到结束
+const vd = ref({ ffmpeg: { available: false }, muxjs: false, fetching: false, progress: 0, error: '', log: [] });
+let vdTimer = null;
+async function loadVDeps() {
+  try { vd.value = await api.get('/dh/video-deps'); } catch { /* 接口不在（旧版服务端）就静默，卡片仍显示未就绪 */ }
+  if (vd.value.fetching && !vdTimer) {
+    vdTimer = setInterval(async () => {
+      try { vd.value = await api.get('/dh/video-deps'); } catch { /* 轮询失败忽略，下一拍再试 */ }
+      if (!vd.value.fetching) { clearInterval(vdTimer); vdTimer = null; }
+    }, 2000);
+  }
+}
+async function fetchVDeps() {
+  try { await api.post('/dh/video-deps/fetch', {}); vd.value.fetching = true; loadVDeps(); }
+  catch (e) { flash('拉取启动失败：' + e.message, 'err'); }
+}
+onBeforeUnmount(() => { if (vdTimer) { clearInterval(vdTimer); vdTimer = null; } });
 </script>
 
 <style scoped>

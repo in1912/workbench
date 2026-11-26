@@ -28,6 +28,9 @@ const PKG_DIR = path.join(dataDir, 'upgrades');     // 升级包存放目录（�
 if (!fs.existsSync(PKG_DIR)) fs.mkdirSync(PKG_DIR, { recursive: true });
 
 // 扫描范围：白名单源码目录 + 根目录配置文件；node_modules 等一律排除。
+// 唯一例外：server/vendor/node_modules/——mux-mp4.min.js（browserify 构建）的
+// require('global/window') 垫片必须叫这个目录名 Node 才解析得到，容器又没有
+// npm 环境，只能 vendor 进 server/。只放行这一层，其余 node_modules 照拒。
 // tts/ 只随包带引擎代码（moss_server.py + MOSS-TTS-Nano 仓库）：.venv/models/缓存等
 // 大体积且每机各异的内容排除——目标机用「语音配音」页的一键安装器自行补齐。
 // vibeasr/ 随包带 Windows 引擎二进制（win-x64 的 exe+3 个 MinGW DLL，共约 5.6MB）：
@@ -42,6 +45,7 @@ if (!fs.existsSync(PKG_DIR)) fs.mkdirSync(PKG_DIR, { recursive: true });
 // zhizu —— 2026-10-02 容器被重建（可写层清空，/app/zhizu 随之消失）后，应用 1.9.29 包也救不回来，
 // 智作平台从此停在「正在启动，请稍候…」（子服务目录不存在 → zhizuService.start() 直接跳过）。
 const INCLUDE_DIRS = ['server', 'web/src', 'web/public', 'scripts', 'tts', 'vibeasr', 'zhizu'];
+const VENDOR_NM = 'server/vendor/node_modules';
 const EXCLUDE_DIRS = new Set(['node_modules', '.git', 'Logs', '.claude', 'backups', '__pycache__', '.venv', 'hf-cache', 'models', 'cache', 'voices', 'tmp', 'generated_audio', 'examples', 'data']);
 function isRootFileIncluded(name) {
   if (name === 'Dockerfile' || name === 'docker-compose.yml' || name === '.dockerignore') return true;
@@ -57,7 +61,7 @@ async function walkSource() {
       const r = rel ? `${rel}/${ent.name}` : ent.name;
       const abs = path.join(dir, ent.name);
       if (ent.isDirectory()) {
-        if (EXCLUDE_DIRS.has(ent.name) || skipAbs.has(path.resolve(abs))) continue;
+        if ((EXCLUDE_DIRS.has(ent.name) && r !== VENDOR_NM) || skipAbs.has(path.resolve(abs))) continue;
         await recurse(abs, r);
       } else if (ent.isFile()) {
         const st = await fs.promises.stat(abs);
@@ -92,7 +96,9 @@ function safeRelPath(p) {
   if (parts.length > 1) {
     const dir = parts.slice(0, -1).join('/');
     if (!INCLUDE_DIRS.some((d) => dir === d || dir.startsWith(d + '/'))) return null;
-    if (parts.slice(0, -1).some((seg) => EXCLUDE_DIRS.has(seg))) return null;
+    // node_modules 段照拒，唯一例外是 vendored 垫片目录本身（见文件头注释）
+    const inVendorNm = rel.startsWith(VENDOR_NM + '/');
+    if (parts.slice(0, -1).some((seg) => EXCLUDE_DIRS.has(seg) && !(inVendorNm && seg === 'node_modules'))) return null;
   } else if (!isRootFileIncluded(rel)) {
     return null;
   }

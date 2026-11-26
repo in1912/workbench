@@ -282,7 +282,7 @@
             <!-- ① 固定预览：叠放卡片（最上面）+ 参考图上传与管理 -->
             <div class="card">
               <h3 class="dh-sec">固定预览（叠放卡片）</h3>
-              <DhCardDeck :images="form.images" height="300px" />
+              <DhCardDeck :images="form.images" />
 
               <div class="dh-reg-head" style="margin-top:16px">
                 <h3 style="margin:0;font-size:15px">参考图（首图定格外观，最多 {{ meta.max_images }} 张）</h3>
@@ -442,6 +442,12 @@
           </div>
         </div>
       </template>
+
+      <!-- ==================== ⑥ 短视频（v1.20.0；v1.21.0 改版）：首图 + 台词 → Vivix A1 → MP4 ====
+           左 1/3 角色图（叠放卡片外框贴图 + 上传 + 小图列表）；右 2/3 三段：功能框（生成/分辨率/
+           声音/台词/AI 随机 + 进度条）、播放框（播放/下载）、视频列表（分页 5~100）。
+           v1.21.0：只复用「设置 → API 接入」的 Vivix 配置，页面无角色信息；图标全单色。 -->
+      <DhVideoTab v-else-if="sub === 'video'" />
     </template>
 
     <!-- 会话 JSON 预览弹窗 -->
@@ -464,17 +470,21 @@
 </template>
 
 <script setup>
-import { ref, reactive, computed, onMounted, onBeforeUnmount, nextTick, watch } from 'vue';
+import { ref, reactive, computed, onMounted, onBeforeUnmount, nextTick, watch, inject } from 'vue';
 import { api, rawUrl } from '../api';
 import { dhState, dhRefresh } from '../dhState';
 import { useDhLive } from '../dhLive';
 import DhCardDeck from './DhCardDeck.vue';
+import DhVideoTab from './DhVideoTab.vue';
 
 const SUBS = [
   { key: 'main', label: '数字人界面' },
   { key: 'chat', label: '聊天记录' },
   { key: 'settings', label: '设置' },
   { key: 'role', label: '角色设置' }, // v1.12.4：设置拆两页——设置只管 API 接入，角色外观/声音/人设归这里
+  // v1.20.0：短视频——上传首图 + 台词 → Vivix A1 异步生成 MP4（复用各角色的 Vivix 配置；
+  // 声音走内置音色或 MOSS-TTS-Nano 合成后 --audio 驱动口型，进度条实时显示后台阶段）
+  { key: 'video', label: '短视频' },
   // v1.13.1：智能家居控制——控制「人工智能 → 米家」的设备。方法复刻自「智能板 → 语音控米家」，
   // 但去掉了所有板子/烧录相关（桥接地址、桥接密钥、编译烧录、固件、串口、装机向导）。
   { key: 'smarthome', label: '智能家居控制' },
@@ -738,8 +748,12 @@ const { live, liveItems, liveText, startLive, stopLive, sendLive, resumePlay, to
 watch(() => live.on, (v) => {
   if (v && !live.micOn) setTimeout(() => { if (live.on && !live.micOn) toggleMic(); }, 500);
 });
-// 切走页签/关掉组件：显式关服务端会话（烧额度的会话不挂机；断连 90 秒 auto_close 兜底）
-onBeforeUnmount(() => { stopLive(); });
+// 切走页签/关掉组件：显式关服务端会话（烧额度的会话不挂机；断连 90 秒 auto_close 兜底）；
+// 顺带解除整页放宽（v1.21.0 用户要求 #8：数字人页整页不设宽度、自适应）
+onBeforeUnmount(() => { stopLive(); if (mainFull) mainFull.value = false; });
+
+// ---------- 整页放宽（wbMainFull，HaPanel/领域页同款先例）：.main 默认 1200px 封顶对本页解除 ----------
+const mainFull = inject('wbMainFull', null);
 
 function openPhone() {
   dhState.phoneOpen = true;
@@ -747,6 +761,7 @@ function openPhone() {
 }
 
 onMounted(async () => {
+  if (mainFull) mainFull.value = true;   // 整页吃满宽度（v1.21.0 #8）
   await loadMeta();
   if (!chatId.value && cur.value) chatId.value = cur.value.id;
   if (sub.value === 'smarthome') loadSm();

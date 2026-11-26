@@ -2,8 +2,10 @@
 // 参考图 raw 端点同笔记附件：带登录态（或 ?token=）直取，供 <img>/卡片叠放与将来 Vivix 服务端取图。
 const express = require('express');
 const fs = require('fs');
+const path = require('path');
 const multer = require('multer');
 const dh = require('../services/dhService');
+const tts = require('../services/ttsService'); // 短视频 MOSS-TTS-Nano 音色（v1.20.0，/dh/video-meta 用）
 
 const router = express.Router();
 const int = (v, d) => { const n = Number(v); return Number.isFinite(n) ? Math.trunc(n) : d; };
@@ -396,6 +398,110 @@ router.post('/dh/smarthome/speaker-test', asyncH(async (req, res) => {
   const text = String(b.text || '').trim().slice(0, 200);
   if (!text) return res.status(400).json({ error: 'text 不能为空' });
   res.json(await xiaozhiSvc.speakerAction(b.kind === 'exec' ? 'exec' : 'play', text));
+}));
+
+// =====================================================================================
+// 短视频（v1.20.0）——「数字人 → 短视频」tab：首帧图 + 台词 → Vivix A1 → MP4。
+// Vivix 配置复用「设置 → API 接入」（api_base/api_key 存 dh_personas，密钥不出服务端；
+// v1.21.0 起页面无角色概念，配置由 resolveVivix 内部解析）；
+// 声音两路：Vivix 内置音色（服务端 TTS）或 MOSS-TTS-Nano 本地合成（音频驱动，音色随意）。
+// 生成在进程内异步跑，进度写 dh_videos（stage/percent），前端轮询出进度条；全程挂在
+// /dh 前缀下自动继承数字人 tab 权限（同上面 smarthome 的口径）。
+// =====================================================================================
+const dhVideo = require('../services/dhVideoService');
+
+const vAsyncH = (fn) => (req, res) => Promise.resolve(fn(req, res))
+  .catch((e) => { console.error('[dh/video]', e.message); res.status(e.status || 500).json({ error: e.message || '短视频接口调用失败' }); });
+
+// 元信息（分辨率档位 + 台词上限 + MOSS 音色库/默认音色 + Vivix API 接入状态；前端一次拉全）
+router.get('/dh/video-meta', vAsyncH(async (req, res) => {
+  let moss = { voices: [], default_voice_id: 0 };
+  try { moss = { voices: tts.listVoices(), default_voice_id: tts.defaultVoiceId(req.tdb) }; }
+  catch (e) { moss = { voices: [], default_voice_id: 0, error: e.message }; } // 未安装引擎不挡页面，生成时才报
+  res.json({ resolutions: dhVideo.RESOLUTIONS, max_dialogue: dhVideo.MAX_DIALOGUE, moss, vivix: dhVideo.vivixStatus(req.tdb) });
+}));
+
+// 依赖状态 + 一键拉取 ffmpeg（设置页「短视频依赖」卡；下载 75MB 外网二进制，仅管理员）
+router.get('/dh/video-deps', vAsyncH(async (req, res) => {
+  res.json(dhVideo.depsStatus());
+}));
+router.post('/dh/video-deps/fetch', (req, res) => {
+  if (!req.user || req.user.role !== 'admin') return res.status(403).json({ error: '仅管理员可拉取依赖' });
+  try { res.json({ ok: true, ...dhVideo.startFetchFfmpeg() }); }
+  catch (e) { res.status(e.status || 500).json({ error: e.message }); }
+});
+
+// ---------- 首帧图库 ----------
+router.get('/dh/video-images', vAsyncH(async (req, res) => {
+  res.json({ items: dhVideo.listImages(req.tdb) });
+}));
+router.post('/dh/video-images', uploadOne('file'), (req, res) => {
+  const file = req.file;
+  if (!file || !file.buffer || !file.buffer.length) return res.status(400).json({ error: '空文件' });
+  if (!/^image\/(png|jpe?g|webp)$/i.test(file.mimetype || '')) {
+    return res.status(400).json({ error: '仅支持 PNG / JPG / WEBP 图片' });
+  }
+  try {
+    const r = dhVideo.storeImage(req.tdb, {
+      originalname: fixUploadName(file.originalname || 'image'),
+      mimetype: file.mimetype, buffer: file.buffer,
+    });
+    res.json({ ok: true, ...r });
+  } catch (e) { res.status(e.status || 400).json({ error: e.message }); }
+});
+router.delete('/dh/video-images/:id', vAsyncH(async (req, res) => {
+  dhVideo.deleteImage(req.tdb, req.params.id);
+  res.json({ ok: true });
+}));
+// 图片本体（<img> 直取；带登录态或 ?token=，同 /dh/images/:id/raw 口径）
+router.get('/dh/video-images/:id/raw', (req, res) => {
+  const im = dhVideo.getImage(req.tdb, req.params.id);
+  if (!im) return res.status(404).json({ error: '图片不存在' });
+  const buf = dhVideo.imageBuffer(im);
+  if (!buf) return res.status(404).json({ error: '图片内容已丢失' });
+  res.setHeader('Content-Type', im.mime || 'image/png');
+  res.setHeader('Cache-Control', 'private, max-age=86400');
+  res.end(buf);
+});
+
+// ---------- 生成任务 + 历史 ----------
+router.post('/dh/videos/generate', vAsyncH(async (req, res) => {
+  const b = req.body || {};
+  res.json({ ok: true, ...dhVideo.startGenerate(req.tdb, b) });
+}));
+router.get('/dh/videos', vAsyncH(async (req, res) => {
+  const page = Math.max(1, Math.trunc(Number(req.query.page) || 1));
+  const pageSize = Math.max(1, Math.min(100, Math.trunc(Number(req.query.pageSize) || 10)));
+  res.json(dhVideo.listVideos(req.tdb, page, pageSize));
+}));
+// 该 Key 真实可用的 Vivix 音色（A1 视频生成认这个列表，不是 dh.VOICES 内置表）。
+// v1.21.0：不收 persona_id——配置由 resolveVivix 内部解析（页面无角色概念）。
+// 注意必须注册在 /dh/videos/:id 之前，否则 voices 会被当成 :id 吃掉。
+router.get('/dh/videos/voices', vAsyncH(async (req, res) => {
+  res.json(await dhVideo.listVivixVoices(req.tdb));
+}));
+router.get('/dh/videos/:id', vAsyncH(async (req, res) => {
+  res.json(dhVideo.getVideo(req.tdb, req.params.id));
+}));
+router.delete('/dh/videos/:id', vAsyncH(async (req, res) => {
+  dhVideo.deleteVideo(req.tdb, req.params.id);
+  res.json({ ok: true });
+}));
+// 成片 mp4：<video> 直取（inline，Range 由 sendFile 处理）；?dl=1 时改 attachment 供下载
+router.get('/dh/videos/:id/file', (req, res) => {
+  const v = req.tdb.prepare('SELECT * FROM dh_videos WHERE id=?').get(int(req.params.id, -1));
+  if (!v || v.status !== 'succeeded' || !v.file_path || !fs.existsSync(v.file_path)) {
+    return res.status(404).json({ error: '视频文件不存在' });
+  }
+  if (req.query.dl === '1') {
+    res.setHeader('Content-Disposition', `attachment; filename*=UTF-8''${encodeURIComponent(`短视频-${v.id}.mp4`)}`);
+  }
+  res.sendFile(path.resolve(v.file_path));
+});
+
+// AI 随机生成台词（工作台总 AI 模型；v1.21.0 起随机风格，不带角色人设）
+router.post('/dh/videos/ai-script', vAsyncH(async (req, res) => {
+  res.json({ ok: true, ...(await dhVideo.aiScript(req.tdb)) });
 }));
 
 module.exports = router;
